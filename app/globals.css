@@ -2,9 +2,9 @@
 * { box-sizing: border-box; }
 body { margin: 0; }
 main { max-width: 1120px; margin: auto; padding: 26px 24px; display: grid; gap: 16px; }
-h1, h2, p { margin: 0; }
+h1, h2, h3, p { margin: 0; }
 h1 { font-size: 1.9rem; }
-h2 { font-size: 1rem; margin-bottom: 8px; }
+h2, h3 { font-size: 1rem; margin-bottom: 8px; }
 header p, article p, small { color: #4e6073; }
 .banner, article, .table, details { background: white; border: 1px solid #d5dfe9; border-radius: 8px; }
 .banner, article, details { padding: 11px 14px; }
@@ -21,7 +21,16 @@ tbody tr:last-child > * { border-bottom: 0; }
 .badge.warning { background: #fff1e4; }
 label { font-weight: 600; }
 select { margin-left: 8px; padding: 5px 10px; font: inherit; background: white; color: inherit; border: 1px solid #8798aa; border-radius: 5px; }
-select + h2, label + h2, details p { margin-top: 10px; }
+.filter { margin: 8px 0; }
+button { font: inherit; cursor: pointer; }
+button:disabled { cursor: wait; }
+.banner button { color: inherit; background: white; border: 1px solid currentColor; border-radius: 5px; padding: 2px 8px; }
+.service-button { padding: 0; border: 0; background: transparent; color: #174b80; font-weight: inherit; text-decoration: underline; }
+#service-heading + .table tbody tr { cursor: pointer; }
+#service-heading + .table tbody tr:hover { background: #f1f6fb; }
+#service-heading + .table tbody tr.selected { background: #e2efff; }
+tr.selected th { box-shadow: inset 3px 0 #2364a3; }
+details p { margin-top: 10px; }
 .daily { max-height: 310px; }
 .daily thead { position: sticky; top: 0; }
 summary { cursor: pointer; font-weight: 600; }

@@ -64,15 +64,24 @@ describe("analyse", () => {
 
   it("keeps a stable service out of alerts and scopes the cards to it", () => {
     const { alerts, cards, services } = analyse(rows, { service: "auth-api" });
-    expect(alerts).toEqual([]);
+    expect(alerts.some((alert) => alert.service === "auth-api")).toBe(false);
     expect(cards.attention).toEqual({ count: 0, names: [] });
     expect(cards.spend.coverage).toEqual({ current: 7, previous: 7, matchedRows: 7, expectedRows: 7 });
-    expect(services).toMatchObject([{ service: "auth-api", status: "stable" }]);
+    expect(services.find((row) => row.service === "auth-api")).toMatchObject({ status: "stable" });
+  });
+
+  it("keeps alerts and the worst-first service table global when a filter is applied", () => {
+    const all = analyse(rows);
+    const filtered = analyse(rows, { service: "auth-api" });
+    expect(filtered.alerts).toEqual(all.alerts);
+    expect(filtered.alerts.map((alert) => alert.service)).toEqual(["search"]);
+    expect(filtered.services).toEqual(all.services);
   });
 
   it("marks a service with fewer than five days in either window as insufficient", () => {
     const { alerts, services } = analyse(rows, { service: "search", endDate: "2026-10-10" });
-    expect(services).toMatchObject([{ status: "insufficient data", errorRateChange: null }]);
+    expect(services.find((row) => row.service === "search"))
+      .toMatchObject({ status: "insufficient data", errorRateChange: null });
     expect(alerts).toEqual([]);
   });
 

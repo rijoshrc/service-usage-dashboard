@@ -136,18 +136,15 @@ export function analyse(rows: readonly UsageRow[], { service, endDate }: Options
   const end = endDate ?? rows.reduce((latest, row) => row.date > latest ? row.date : latest, "");
   const currentWindow = end ? { start: shiftDate(end, -6), end } : null;
   const previousWindow = end ? { start: shiftDate(end, -13), end: shiftDate(end, -7) } : null;
-  const selected = service === undefined ? rows : rows.filter((row) => row.service === service);
-  const names = [...new Set(selected.map((row) => row.service))];
+  const names = [...new Set(rows.map((row) => row.service))];
   const inWindow = (window: typeof currentWindow) =>
-    window ? selected.filter((row) => row.date >= window.start && row.date <= window.end) : [];
-  const currentRows = inWindow(currentWindow);
-  const previousRows = inWindow(previousWindow);
-  const current = summarize(currentRows);
-  const previous = summarize(previousRows);
+    window ? rows.filter((row) => row.date >= window.start && row.date <= window.end) : [];
+  const currentWeek = inWindow(currentWindow);
+  const previousWeek = inWindow(previousWindow);
 
   const services = names.map((name) => {
-    const current = summarize(currentRows.filter((row) => row.service === name));
-    const previous = summarize(previousRows.filter((row) => row.service === name));
+    const current = summarize(currentWeek.filter((row) => row.service === name));
+    const previous = summarize(previousWeek.filter((row) => row.service === name));
     const enoughDays = current.days >= 5 && previous.days >= 5;
     const enoughLatency = current.latencyDays >= 5 && previous.latencyDays >= 5;
     const errorRateChange = enoughDays ? difference(current.errorRate, previous.errorRate) : null;
@@ -164,14 +161,21 @@ export function analyse(rows: readonly UsageRow[], { service, endDate }: Options
   );
 
   const alerts = services.filter(({ reasons }) => reasons.length > 0);
-  const expectedRows = names.length * 7;
+  const inSelection = (row: UsageRow) => service === undefined || row.service === service;
+  const attentionNames = alerts.filter((alert) => service === undefined || alert.service === service)
+    .map((row) => row.service);
+  const currentRows = currentWeek.filter(inSelection);
+  const previousRows = previousWeek.filter(inSelection);
+  const current = summarize(currentRows);
+  const previous = summarize(previousRows);
+  const expectedRows = (service === undefined ? names.length : Number(names.includes(service))) * 7;
   const { matchedRows, changeCents } = compareSpend(currentRows, previousRows);
   const comparable = matchedRows > 0 && (service === undefined || matchedRows === expectedRows);
   return {
     cards: {
       currentWindow,
       previousWindow,
-      attention: { count: alerts.length, names: alerts.map((row) => row.service) },
+      attention: { count: attentionNames.length, names: attentionNames },
       errorRate: {
         current: current.errorRate,
         previous: previous.errorRate,
