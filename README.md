@@ -49,13 +49,12 @@ Add an import-time report that flags duplicates, missing service-days, and inval
 
 ## How I used Codex
 
-## How I used Codex
-
-I started by explaining my understanding of the brief to Codex and asked it to point out missing requirements and edge cases before planning. I asked Codex to audit the data and propose a plan before writing code. Its audit was solid (including spotting that the Oct 19 "Payments-API" row is really web-gateway data), but I pushed back on:
+I started by explaining my understanding of the brief to Codex and asked it to point out missing requirements and edge cases. Then I had it audit the data and propose a plan before writing code. Its audit was solid (including spotting that the Oct 19 "Payments-API" row is really web-gateway data), but I pushed back on:
 
 - Headline cards using full-month totals, which hid the search incident; switched to last 7 days vs previous 7.
 - Over-engineered weekday pairing and source-line tracking; removed.
 - A +$198 spend increase that was mostly a missing day; changed to a matched-day comparison.
 - The service filter hiding the global alert; alerts now always cover all services.
 - "Watch" flagging noise (+0.01 pp); added minimum absolute and relative thresholds.
-  I built in small steps (cleaning + tests, analysis, API, page) and checked each against my own calculations.
+
+I built in small steps (cleaning + tests, analysis, API, page) and checked each against my own calculations.
