@@ -1,0 +1,171 @@
+export type UsageRow = {
+  date: string;
+  service: string;
+  region: string;
+  requests: number;
+  errors: number;
+  p95_ms: number | null;
+  cost_usd: number | null;
+};
+
+type Issue = { date: string; service: string; detail: string };
+type Options = { service?: string; endDate?: string };
+
+const dayMs = 86_400_000;
+
+function shiftDate(date: string, days: number) {
+  return new Date(Date.parse(date) + days * dayMs).toISOString().slice(0, 10);
+}
+
+function rowKey({ date, service, region }: UsageRow) {
+  return [date, service, region].join("|");
+}
+
+export function cleanRecords(raw: readonly UsageRow[]) {
+  const issues: Issue[] = [];
+  const accepted = new Map<string, UsageRow>();
+  const canonicalKeys = new Set(
+    raw.filter((row) => row.service === row.service.toLowerCase()).map(rowKey),
+  );
+
+  for (const row of raw) {
+    const { date, service } = row;
+    const normalized = { ...row, service: service.toLowerCase() };
+    const key = rowKey(normalized);
+    const note = (detail: string) => issues.push({ date, service, detail });
+
+    if (service !== normalized.service && canonicalKeys.has(key)) {
+      const resemblesGateway = date === "2026-10-19" && service === "Payments-API";
+      note(resemblesGateway
+        ? "Conflicts with payments-api. This row looks like web-gateway and was excluded pending confirmation."
+        : "Conflicts with the canonical service row and was excluded.");
+      continue;
+    }
+    if (accepted.has(key)) {
+      note("Repeated service and region for this date. Kept the first row.");
+      continue;
+    }
+    if (row.p95_ms === null) note("Daily p95 latency is missing.");
+    if (row.cost_usd !== null && row.cost_usd < 0) {
+      note(`Negative cost (${row.cost_usd} USD) was treated as missing.`);
+      normalized.cost_usd = null;
+    }
+    accepted.set(key, normalized);
+  }
+
+  const rows = [...accepted.values()].sort((a, b) =>
+    a.date.localeCompare(b.date) || a.service.localeCompare(b.service)
+    || a.region.localeCompare(b.region),
+  );
+  const dates = [...new Set(rows.map((row) => row.date))];
+  const services = [...new Set(rows.map((row) => row.service))].sort();
+  const observed = new Set(rows.map(({ date, service }) => `${date}|${service}`));
+  const numberOfDays = dates.length
+    ? (Date.parse(dates.at(-1)!) - Date.parse(dates[0])) / dayMs + 1
+    : 0;
+  for (let offset = 0; offset < numberOfDays; offset++) {
+    const date = shiftDate(dates[0], offset);
+    for (const service of services) {
+      if (!observed.has(`${date}|${service}`)) {
+        issues.push({ date, service, detail: "No usable observation for this service and date." });
+      }
+    }
+  }
+
+  return {
+    rows,
+    issues,
+    coverage: {
+      expectedRows: numberOfDays * services.length,
+      observedRows: rows.length,
+      rowsWithLatency: rows.filter((row) => row.p95_ms !== null).length,
+      rowsWithCost: rows.filter((row) => row.cost_usd !== null).length,
+    },
+  };
+}
+
+function summarize(rows: readonly UsageRow[]) {
+  const requests = rows.reduce((sum, row) => sum + row.requests, 0);
+  const errors = rows.reduce((sum, row) => sum + row.errors, 0);
+  const latency = rows.filter((row) => row.p95_ms !== null);
+  const values = latency.map((row) => row.p95_ms!).sort((a, b) => a - b);
+  const middle = Math.floor(values.length / 2);
+  const withCost = rows.filter((row) => row.cost_usd !== null);
+  return {
+    days: new Set(rows.map((row) => row.date)).size,
+    latencyDays: new Set(latency.map((row) => row.date)).size,
+    errorRate: requests > 0 ? errors / requests : null,
+    medianP95Ms: values.length
+      ? (values[Math.floor((values.length - 1) / 2)] + values[middle]) / 2
+      : null,
+    costRows: withCost.length,
+    costCents: withCost.length
+      ? withCost.reduce((sum, row) => sum + Math.round(row.cost_usd! * 100), 0)
+      : null,
+  };
+}
+
+function difference(current: number | null, previous: number | null) {
+  return current === null || previous === null ? null : current - previous;
+}
+
+function isWorse(current: number | null, previous: number | null, minimumIncrease: number) {
+  return current !== null && previous !== null && current - previous >= minimumIncrease
+    && (previous === 0 || current / previous >= 1.25);
+}
+
+export function analyse(rows: readonly UsageRow[], { service, endDate }: Options = {}) {
+  const end = endDate ?? rows.reduce((latest, row) => row.date > latest ? row.date : latest, "");
+  const currentWindow = end ? { start: shiftDate(end, -6), end } : null;
+  const previousWindow = end ? { start: shiftDate(end, -13), end: shiftDate(end, -7) } : null;
+  const selected = service === undefined ? rows : rows.filter((row) => row.service === service);
+  const names = [...new Set(selected.map((row) => row.service))];
+  const inWindow = (window: typeof currentWindow) =>
+    window ? selected.filter((row) => row.date >= window.start && row.date <= window.end) : [];
+  const currentRows = inWindow(currentWindow);
+  const previousRows = inWindow(previousWindow);
+  const current = summarize(currentRows);
+  const previous = summarize(previousRows);
+
+  const services = names.map((name) => {
+    const current = summarize(currentRows.filter((row) => row.service === name));
+    const previous = summarize(previousRows.filter((row) => row.service === name));
+    const enoughDays = current.days >= 5 && previous.days >= 5;
+    const enoughLatency = current.latencyDays >= 5 && previous.latencyDays >= 5;
+    const errorRateChange = enoughDays ? difference(current.errorRate, previous.errorRate) : null;
+    const reasons: ("errorRate" | "latency")[] = [];
+    if (enoughDays && isWorse(current.errorRate, previous.errorRate, 0.0025)) reasons.push("errorRate");
+    if (enoughLatency && isWorse(current.medianP95Ms, previous.medianP95Ms, 50)) reasons.push("latency");
+    const status = reasons.length ? "getting worse"
+      : errorRateChange === null || !enoughLatency ? "insufficient data" : "stable";
+    return { service: name, current, previous, errorRateChange, status, reasons };
+  }).sort((a, b) =>
+    (b.errorRateChange ?? -Infinity) - (a.errorRateChange ?? -Infinity)
+    || a.service.localeCompare(b.service),
+  );
+
+  const alerts = services.filter(({ reasons }) => reasons.length > 0);
+  const expectedRows = names.length * 7;
+  const costChange = difference(current.costCents, previous.costCents);
+  return {
+    cards: {
+      currentWindow,
+      previousWindow,
+      attention: { count: alerts.length, names: alerts.map((row) => row.service) },
+      errorRate: {
+        current: current.errorRate,
+        previous: previous.errorRate,
+        change: difference(current.errorRate, previous.errorRate),
+      },
+      spend: {
+        currentUsd: current.costCents === null ? null : current.costCents / 100,
+        previousUsd: previous.costCents === null ? null : previous.costCents / 100,
+        changeUsd: costChange === null ? null : costChange / 100,
+        coverage: { current: current.costRows, previous: previous.costRows, expectedRows },
+        coverageNote: `${current.costRows}/${expectedRows} service-days this week, ${previous.costRows}/${expectedRows} last week.`,
+      },
+    },
+    services,
+    alerts,
+  };
+}
