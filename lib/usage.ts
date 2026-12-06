@@ -17,6 +17,20 @@ function shiftDate(date: string, days: number) {
   return new Date(Date.parse(date) + days * dayMs).toISOString().slice(0, 10);
 }
 
+export function dailyHistory(rows: readonly UsageRow[], start: string, end: string) {
+  const byDate = new Map<string, UsageRow[]>();
+  for (const row of rows) {
+    const sameDay = byDate.get(row.date) ?? [];
+    sameDay.push(row);
+    byDate.set(row.date, sameDay);
+  }
+  const history = [];
+  for (let date = end; date >= start; date = shiftDate(date, -1)) {
+    history.push({ date, rows: byDate.get(date) ?? [] });
+  }
+  return history;
+}
+
 function rowKey({ date, service, region }: UsageRow) {
   return [date, service, region].join("|");
 }
@@ -112,9 +126,16 @@ function difference(current: number | null, previous: number | null) {
   return current === null || previous === null ? null : current - previous;
 }
 
-export function isWorse(current: number | null, previous: number | null, minimumIncrease: number) {
-  return current !== null && previous !== null && current - previous >= minimumIncrease
-    && (previous === 0 || current / previous >= 1.25);
+export function isWorse(current: number | null, previous: number | null, minimumIncrease: number, minimumRelative = 0.25) {
+  return current !== null && previous !== null && current >= previous + minimumIncrease
+    && current >= previous + previous * minimumRelative;
+}
+
+// Watch needs both an absolute and relative increase: 0.10 pp and 15% for errors,
+// or 25 ms and 10% for p95. Display changes under 0.05 pp or 5 ms as near zero.
+export function changeDirection(value: number, metric: "errorRate" | "latency" | "spend") {
+  const threshold = { errorRate: 0.0005, latency: 5, spend: 0.005 }[metric];
+  return value >= threshold ? "up" : value <= -threshold ? "down" : "flat";
 }
 
 function compareSpend(current: UsageRow[], previous: UsageRow[]) {
@@ -152,8 +173,11 @@ export function analyse(rows: readonly UsageRow[], { service, endDate }: Options
     const reasons: ("errorRate" | "latency")[] = [];
     if (enoughDays && isWorse(current.errorRate, previous.errorRate, 0.0025)) reasons.push("errorRate");
     if (enoughLatency && isWorse(current.medianP95Ms, previous.medianP95Ms, 50)) reasons.push("latency");
+    const watch = isWorse(current.errorRate, previous.errorRate, 0.001, 0.15)
+      || isWorse(current.medianP95Ms, previous.medianP95Ms, 25, 0.10);
     const status = reasons.length ? "getting worse"
-      : errorRateChange === null || !enoughLatency ? "insufficient data" : "stable";
+      : errorRateChange === null || !enoughLatency ? "insufficient data"
+      : watch ? "watch" : "stable";
     return { service: name, current, previous, errorRateChange, p95ChangeMs, status, reasons };
   }).sort((a, b) =>
     (b.errorRateChange ?? -Infinity) - (a.errorRateChange ?? -Infinity)

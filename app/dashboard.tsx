@@ -2,14 +2,55 @@
 
 import { useState } from "react";
 import type { UsageSnapshot } from "../lib/dataset";
-import { isWorse } from "../lib/usage";
+import { changeDirection, dailyHistory, isWorse, type UsageRow } from "../lib/usage";
 
 const number = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
 const currency = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 const rate = (n: number) => `${(n * 100).toFixed(2)}%`;
 const ms = (n: number) => `${number.format(n)} ms`;
-const signed = (n: number, format: (n: number) => string) => `${n > 0 ? "+" : ""}${format(n)}`;
-const points = (n: number) => signed(n, (v) => `${(v * 100).toFixed(2)} pp`);
+const points = (n: number) => `${(n * 100).toFixed(2)} pp`;
+
+function Change({ value, format, metric }: {
+  value: number | null;
+  format: (n: number) => string;
+  metric: Parameters<typeof changeDirection>[1];
+}) {
+  if (value === null) return <Value value={null} format={format} missing="Prior-week comparison unavailable" />;
+  const direction = changeDirection(value, metric);
+  return <span className={`change ${direction}`}>
+    <span aria-hidden="true">{direction === "up" ? "▲" : direction === "down" ? "▼" : "≈"}</span>{" "}
+    <span className="sr-only">{direction === "up" ? "Increase of " : direction === "down" ? "Decrease of " : "About "}</span>
+    {format(direction === "flat" ? 0 : Math.abs(value))}
+  </span>;
+}
+
+function Sparkline({ rows, start, service }: { rows: UsageRow[]; start: string | undefined; service: string }) {
+  if (!start) return <abbr title="No daily error rates available">-</abbr>;
+  const days = Array.from({ length: 14 }, () => ({ errors: 0, requests: 0 }));
+  for (const row of rows) {
+    if (row.service !== service) continue;
+    const day = days[(Date.parse(row.date) - Date.parse(start)) / 86_400_000];
+    if (!day) continue;
+    day.errors += row.errors;
+    day.requests += row.requests;
+  }
+  const rates = days.map(({ errors, requests }) => requests ? errors / requests : null);
+  const recorded = rates.filter((value) => value !== null);
+  if (recorded.length === 0) return <abbr title="No daily error rates available">-</abbr>;
+  const min = Math.min(...recorded);
+  const max = Math.max(...recorded);
+  const points = rates.map((value, day) =>
+    value === null ? null : [3 + day * 6, max === min ? 11 : 18 - 14 * (value - min) / (max - min)]);
+  const path = points.map((point, index) =>
+    point ? `${points[index - 1] ? "L" : "M"} ${point.join(" ")}` : "").join(" ");
+  const label = `${service}: daily error rate, first ${rate(recorded[0])}, last ${rate(recorded[recorded.length - 1])}. ${recorded.length} of 14 days recorded.`;
+  return <svg className="sparkline" width="84" height="22" viewBox="0 0 84 22" role="img" aria-label={label}>
+    <title>{label}</title>
+    <path d={path} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
+    {points.map((point, index) => point && !points[index - 1] && !points[index + 1] &&
+      <circle key={index} cx={point[0]} cy={point[1]} r="1.6" fill="currentColor" />)}
+  </svg>;
+}
 
 function Value({ value, format, missing = "No measurement available", flagged = false }: {
   value: number | null;
@@ -31,6 +72,8 @@ export default function Dashboard({ initial, serviceIds }: { initial: UsageSnaps
   const { spend } = cards;
   const selection = service || "All services";
   const selectedAlert = alerts.find((alert) => alert.service === service);
+  const firstDay = initial.daily[0]?.date;
+  const lastDay = initial.daily.at(-1)?.date;
 
   async function selectService(id: string) {
     if (pending || id === service) return;
@@ -63,7 +106,7 @@ export default function Dashboard({ initial, serviceIds }: { initial: UsageSnaps
         </div>
         <p>{cards.currentWindow?.start} to {cards.currentWindow?.end} vs. {cards.previousWindow?.start} to {cards.previousWindow?.end}</p>
       </header>
-      <section className={alerts.length ? "banner warning" : "banner"} aria-label="Service alerts" aria-live="polite">
+      <section className={`banner ${alerts.length ? "bad" : "good"}`} aria-label="Service alerts" aria-live="polite">
         {alerts.length === 0 ? <p>No deterioration alerts across services.</p> : alerts.map((alert) => (
           <p key={alert.service}>
             <strong>{alert.service} is getting worse.</strong>{" "}
@@ -78,33 +121,39 @@ export default function Dashboard({ initial, serviceIds }: { initial: UsageSnaps
       <section aria-labelledby="weekly-heading" aria-busy={pending}>
         <h2 id="weekly-heading">Weekly metrics · {selection}</h2>
         <div className="cards">
-        <article><h3>Services needing attention</h3><strong>{cards.attention.count}</strong><p>{cards.attention.names.join(", ") || "None flagged"}</p></article>
-        <article><h3>Error rate · last 7 days</h3><strong><Value value={cards.errorRate.current} format={rate} /></strong><p><Value value={cards.errorRate.change} format={points} missing="Prior-week comparison unavailable" /> vs. previous 7 days</p></article>
-        <article><h3>Spend · last 7 days</h3><strong><Value value={spend.currentUsd} format={currency.format} /></strong>
-          <p>{spend.changeUsd === null ? "Not comparable" : `${signed(spend.changeUsd, currency.format)} on matched days`}</p>
-          <small>{spend.coverage.current}/{spend.coverage.expectedRows} service-days this week · {spend.coverage.previous}/{spend.coverage.expectedRows} prior · {spend.coverage.matchedRows} matched</small>
-        </article>
+          <article><h3>Services needing attention</h3><strong>{cards.attention.count}</strong><p>{cards.attention.names.join(", ") || "None flagged"}</p></article>
+          <article><h3>Error rate · last 7 days</h3><strong><Value value={cards.errorRate.current} format={rate} /></strong><p><Change value={cards.errorRate.change} format={points} metric="errorRate" /> vs. previous 7 days</p></article>
+          <article><h3>Spend · last 7 days</h3><strong><Value value={spend.currentUsd} format={currency.format} /></strong>
+            <p>{spend.changeUsd === null ? <span className="badge neutral">Not comparable</span>
+              : <><Change value={spend.changeUsd} format={currency.format} metric="spend" /> on matched days</>}</p>
+            <small>Service-days · {spend.coverage.current}/{spend.coverage.expectedRows} this week · {spend.coverage.previous}/{spend.coverage.expectedRows} prior · {spend.coverage.matchedRows} matched</small>
+          </article>
         </div>
       </section>
 
       <section aria-labelledby="service-heading">
         <h2 id="service-heading">Service health</h2>
         <div className="table"><table aria-labelledby="service-heading">
-          <thead><tr><th>Service</th><th>Error rate</th><th>Change</th><th>Median daily p95</th><th>Change</th><th>Spend</th><th>Status</th></tr></thead>
-          <tbody>{services.map((row) => (
+          <thead><tr><th>Service</th><th>Error rate</th><th title="Error-rate change">Change</th><th title="Daily error rate, scaled per service">14-day trend</th><th>Median daily p95</th><th title="Latency change">Change</th><th>Spend</th><th>Status</th></tr></thead>
+          <tbody>{services.map((row) => {
+            const [status, tone] = row.status === "getting worse" ? ["Getting worse", "bad"]
+              : row.status === "insufficient data" ? ["Not comparable", "neutral"]
+              : row.status === "watch" ? ["Watch", "watch"] : ["Stable", "good"];
+            return (
             <tr key={row.service} className={service === row.service ? "selected" : undefined} onClick={() => void selectService(row.service)}>
               <th scope="row"><button type="button" className="service-button" aria-pressed={service === row.service} disabled={pending} onClick={(event) => {
                 event.stopPropagation();
                 void selectService(row.service);
               }}>{row.service}</button></th>
               <td><Value value={row.current.errorRate} format={rate} /></td>
-              <td><Value value={row.errorRateChange} format={points} missing="Insufficient data for comparison" /></td>
+              <td><Change value={row.errorRateChange} format={points} metric="errorRate" /></td>
+              <td><Sparkline rows={initial.daily} start={cards.previousWindow?.start} service={row.service} /></td>
               <td><Value value={row.current.medianP95Ms} format={ms} /></td>
-              <td><Value value={row.p95ChangeMs} format={(n) => signed(n, ms)} missing="Insufficient data for comparison" /></td>
+              <td><Change value={row.p95ChangeMs} format={ms} metric="latency" /></td>
               <td><Value value={row.current.costCents === null ? null : row.current.costCents / 100} format={currency.format} /></td>
-              <td><span className={row.reasons.length ? "badge warning" : "badge"}>{row.status}</span></td>
+              <td><span className={`badge ${tone}`} title={tone === "watch" ? "Error rate or p95 increased below the alert threshold" : undefined}>{status}</span></td>
             </tr>
-          ))}</tbody>
+          );})}</tbody>
         </table></div>
       </section>
 
@@ -113,7 +162,9 @@ export default function Dashboard({ initial, serviceIds }: { initial: UsageSnaps
           {selectedAlert && <p>↑ Latest-week values above the prior-week alert threshold</p>}
           <div className="table daily"><table aria-labelledby="daily-heading">
             <thead><tr><th>Date</th><th>Requests</th><th>Error rate</th><th>p95</th><th>Cost</th></tr></thead>
-            <tbody>{[...daily].reverse().map((row) => {
+            <tbody>{firstDay && lastDay && dailyHistory(daily, firstDay, lastDay).map(({ date, rows }) => rows.length === 0 ? (
+              <tr key={date} className="missing-day"><th scope="row">{date}</th><td colSpan={4}>No data recorded</td></tr>
+            ) : rows.map((row) => {
               const recent = cards.currentWindow !== null && row.date >= cards.currentWindow.start && row.date <= cards.currentWindow.end;
               const errorRate = row.requests ? row.errors / row.requests : null;
               return (
@@ -124,7 +175,7 @@ export default function Dashboard({ initial, serviceIds }: { initial: UsageSnaps
                   <td><Value value={row.cost_usd} format={currency.format} /></td>
                 </tr>
               );
-            })}</tbody>
+            }))}</tbody>
           </table></div>
       </section>}
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import raw from "../data/service-usage.json";
-import { analyse, cleanRecords } from "./usage";
+import { analyse, changeDirection, cleanRecords, dailyHistory } from "./usage";
 
 const { rows, issues, coverage } = cleanRecords(raw);
 
@@ -78,6 +78,31 @@ describe("analyse", () => {
     expect(filtered.services).toEqual(all.services);
   });
 
+  it("keeps small movements stable and puts reports on Watch without raising an alert", () => {
+    const { alerts, services } = analyse(rows);
+    for (const name of ["ledger", "payments-api", "web-gateway"]) {
+      expect(services.find((row) => row.service === name)?.status).toBe("stable");
+    }
+    expect(services.find((row) => row.service === "reports")?.status).toBe("watch");
+    expect(alerts.map((row) => row.service)).toEqual(["search"]);
+  });
+
+  it.each([
+    { previousErrors: 100, currentErrors: 110, previousP95: 100, currentP95: 100, status: "stable" },
+    { previousErrors: 50, currentErrors: 59, previousP95: 100, currentP95: 100, status: "stable" },
+    { previousErrors: 100, currentErrors: 115, previousP95: 100, currentP95: 100, status: "watch" },
+    { previousErrors: 100, currentErrors: 100, previousP95: 300, currentP95: 325, status: "stable" },
+    { previousErrors: 100, currentErrors: 100, previousP95: 100, currentP95: 124, status: "stable" },
+    { previousErrors: 100, currentErrors: 100, previousP95: 100, currentP95: 125, status: "watch" },
+  ])("requires both Watch thresholds for $previousErrors → $currentErrors errors and $previousP95 → $currentP95 ms",
+    ({ previousErrors, currentErrors, previousP95, currentP95, status }) => {
+      const sample = rows.filter((row) => row.service === "auth-api").map((row) => {
+        const recent = row.date >= "2026-10-24";
+        return { ...row, requests: 10_000, errors: recent ? currentErrors : previousErrors, p95_ms: recent ? currentP95 : previousP95 };
+      });
+      expect(analyse(sample).services[0].status).toBe(status);
+    });
+
   it("marks a service with fewer than five days in either window as insufficient", () => {
     const { alerts, services } = analyse(rows, { service: "search", endDate: "2026-10-10" });
     expect(services.find((row) => row.service === "search"))
@@ -97,4 +122,20 @@ describe("analyse", () => {
       coverage: { current: 7, previous: 6, matchedRows: 6, expectedRows: 7 },
     });
   });
+});
+
+it("uses neutral change indicators inside the noise bands", () => {
+  expect([-0.0005, -0.00049, 0, 0.00049, 0.0005].map((value) => changeDirection(value, "errorRate")))
+    .toEqual(["down", "flat", "flat", "flat", "up"]);
+  expect([-5, -4.9, 0, 4.9, 5].map((value) => changeDirection(value, "latency")))
+    .toEqual(["down", "flat", "flat", "flat", "up"]);
+});
+
+it("includes the missing web-gateway date in the daily history", () => {
+  const gateway = rows.filter((row) => row.service === "web-gateway");
+  const history = dailyHistory(gateway, "2026-10-01", "2026-10-30");
+  expect(history).toHaveLength(30);
+  expect(history.slice(10, 13).map(({ date }) => date))
+    .toEqual(["2026-10-20", "2026-10-19", "2026-10-18"]);
+  expect(history.filter((day) => day.rows.length === 0)).toEqual([{ date: "2026-10-19", rows: [] }]);
 });
