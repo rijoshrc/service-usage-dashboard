@@ -1,0 +1,32 @@
+:root { color-scheme: light; font: 15px/1.45 system-ui, sans-serif; color: #19283a; background: #f3f6f9; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { max-width: 1120px; margin: auto; padding: 26px 24px; display: grid; gap: 16px; }
+h1, h2, p { margin: 0; }
+h1 { font-size: 1.9rem; }
+h2 { font-size: 1rem; margin-bottom: 8px; }
+header p, article p, small { color: #4e6073; }
+.banner, article, .table, details { background: white; border: 1px solid #d5dfe9; border-radius: 8px; }
+.banner, article, details { padding: 11px 14px; }
+.warning, mark { color: #7c300e; background: #fff1e4; border-color: #eabf9e; }
+.cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+article strong { display: block; font-size: 1.65rem; font-variant-numeric: tabular-nums; }
+.table { overflow: auto; }
+table { border-collapse: collapse; width: 100%; white-space: nowrap; font-variant-numeric: tabular-nums; }
+th, td { padding: 6px 12px; text-align: left; border-bottom: 1px solid #e4ebf1; }
+thead { background: #eaf0f6; }
+tbody tr:last-child > * { border-bottom: 0; }
+.badge, mark { padding: 2px 7px; border-radius: 5px; }
+.badge { background: #eaf0f6; text-transform: capitalize; font-size: .85rem; }
+.badge.warning { background: #fff1e4; }
+label { font-weight: 600; }
+select { margin-left: 8px; padding: 5px 10px; font: inherit; background: white; color: inherit; border: 1px solid #8798aa; border-radius: 5px; }
+select + h2, label + h2, details p { margin-top: 10px; }
+.daily { max-height: 310px; }
+.daily thead { position: sticky; top: 0; }
+summary { cursor: pointer; font-weight: 600; }
+li + li { margin-top: 5px; }
+@media (max-width: 640px) {
+  main { padding: 16px; }
+  .cards { grid-template-columns: 1fr; }
+}

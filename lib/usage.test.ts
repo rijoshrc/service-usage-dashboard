@@ -51,7 +51,6 @@ describe("analyse", () => {
     expect(cards.currentWindow).toEqual({ start: "2026-10-24", end: "2026-10-30" });
     expect(cards.previousWindow).toEqual({ start: "2026-10-17", end: "2026-10-23" });
     expect(cards.attention).toEqual({ count: 1, names: ["search"] });
-    expect(cards.spend.coverage).toEqual({ current: 56, previous: 55, expectedRows: 56 });
     expect(services[0].service).toBe("search");
     expect(alerts[0]).toMatchObject({
       service: "search",
@@ -67,7 +66,7 @@ describe("analyse", () => {
     const { alerts, cards, services } = analyse(rows, { service: "auth-api" });
     expect(alerts).toEqual([]);
     expect(cards.attention).toEqual({ count: 0, names: [] });
-    expect(cards.spend.coverage).toEqual({ current: 7, previous: 7, expectedRows: 7 });
+    expect(cards.spend.coverage).toEqual({ current: 7, previous: 7, matchedRows: 7, expectedRows: 7 });
     expect(services).toMatchObject([{ service: "auth-api", status: "stable" }]);
   });
 
@@ -75,5 +74,18 @@ describe("analyse", () => {
     const { alerts, services } = analyse(rows, { service: "search", endDate: "2026-10-10" });
     expect(services).toMatchObject([{ status: "insufficient data", errorRateChange: null }]);
     expect(alerts).toEqual([]);
+  });
+
+  it("compares spend over matched service-days and withholds the change for an incomplete selection", () => {
+    expect(analyse(rows).cards.spend).toMatchObject({
+      currentUsd: 3974.71,
+      previousUsd: 3776.71,
+      changeUsd: 57.55,
+      coverage: { current: 56, previous: 55, matchedRows: 55, expectedRows: 56 },
+    });
+    expect(analyse(rows, { service: "web-gateway" }).cards.spend).toMatchObject({
+      changeUsd: null,
+      coverage: { current: 7, previous: 6, matchedRows: 6, expectedRows: 7 },
+    });
   });
 });

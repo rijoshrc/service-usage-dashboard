@@ -28,11 +28,14 @@ export function cleanRecords(raw: readonly UsageRow[]) {
     raw.filter((row) => row.service === row.service.toLowerCase()).map(rowKey),
   );
 
+  let latestDate = "";
   for (const row of raw) {
     const { date, service } = row;
     const normalized = { ...row, service: service.toLowerCase() };
     const key = rowKey(normalized);
     const note = (detail: string) => issues.push({ date, service, detail });
+    if (date < latestDate) note("Date was out of order. Sorted by date, service, and region.");
+    else latestDate = date;
 
     if (service !== normalized.service && canonicalKeys.has(key)) {
       const resemblesGateway = date === "2026-10-19" && service === "Payments-API";
@@ -45,7 +48,7 @@ export function cleanRecords(raw: readonly UsageRow[]) {
       note("Repeated service and region for this date. Kept the first row.");
       continue;
     }
-    if (row.p95_ms === null) note("Daily p95 latency is missing.");
+    if (row.p95_ms === null) note("Daily p95 latency was kept as missing and excluded from latency calculations.");
     if (row.cost_usd !== null && row.cost_usd < 0) {
       note(`Negative cost (${row.cost_usd} USD) was treated as missing.`);
       normalized.cost_usd = null;
@@ -109,9 +112,24 @@ function difference(current: number | null, previous: number | null) {
   return current === null || previous === null ? null : current - previous;
 }
 
-function isWorse(current: number | null, previous: number | null, minimumIncrease: number) {
+export function isWorse(current: number | null, previous: number | null, minimumIncrease: number) {
   return current !== null && previous !== null && current - previous >= minimumIncrease
     && (previous === 0 || current / previous >= 1.25);
+}
+
+function compareSpend(current: UsageRow[], previous: UsageRow[]) {
+  const priorCosts = new Map(previous.filter((row) => row.cost_usd !== null).map((row) => [
+    rowKey({ ...row, date: shiftDate(row.date, 7) }), Math.round(row.cost_usd! * 100),
+  ]));
+  let matchedRows = 0;
+  let changeCents = 0;
+  for (const row of current) {
+    const prior = priorCosts.get(rowKey(row));
+    if (row.cost_usd === null || prior === undefined) continue;
+    matchedRows++;
+    changeCents += Math.round(row.cost_usd * 100) - prior;
+  }
+  return { matchedRows, changeCents };
 }
 
 export function analyse(rows: readonly UsageRow[], { service, endDate }: Options = {}) {
@@ -133,12 +151,13 @@ export function analyse(rows: readonly UsageRow[], { service, endDate }: Options
     const enoughDays = current.days >= 5 && previous.days >= 5;
     const enoughLatency = current.latencyDays >= 5 && previous.latencyDays >= 5;
     const errorRateChange = enoughDays ? difference(current.errorRate, previous.errorRate) : null;
+    const p95ChangeMs = enoughLatency ? difference(current.medianP95Ms, previous.medianP95Ms) : null;
     const reasons: ("errorRate" | "latency")[] = [];
     if (enoughDays && isWorse(current.errorRate, previous.errorRate, 0.0025)) reasons.push("errorRate");
     if (enoughLatency && isWorse(current.medianP95Ms, previous.medianP95Ms, 50)) reasons.push("latency");
     const status = reasons.length ? "getting worse"
       : errorRateChange === null || !enoughLatency ? "insufficient data" : "stable";
-    return { service: name, current, previous, errorRateChange, status, reasons };
+    return { service: name, current, previous, errorRateChange, p95ChangeMs, status, reasons };
   }).sort((a, b) =>
     (b.errorRateChange ?? -Infinity) - (a.errorRateChange ?? -Infinity)
     || a.service.localeCompare(b.service),
@@ -146,7 +165,8 @@ export function analyse(rows: readonly UsageRow[], { service, endDate }: Options
 
   const alerts = services.filter(({ reasons }) => reasons.length > 0);
   const expectedRows = names.length * 7;
-  const costChange = difference(current.costCents, previous.costCents);
+  const { matchedRows, changeCents } = compareSpend(currentRows, previousRows);
+  const comparable = matchedRows > 0 && (service === undefined || matchedRows === expectedRows);
   return {
     cards: {
       currentWindow,
@@ -160,9 +180,8 @@ export function analyse(rows: readonly UsageRow[], { service, endDate }: Options
       spend: {
         currentUsd: current.costCents === null ? null : current.costCents / 100,
         previousUsd: previous.costCents === null ? null : previous.costCents / 100,
-        changeUsd: costChange === null ? null : costChange / 100,
-        coverage: { current: current.costRows, previous: previous.costRows, expectedRows },
-        coverageNote: `${current.costRows}/${expectedRows} service-days this week, ${previous.costRows}/${expectedRows} last week.`,
+        changeUsd: comparable ? changeCents / 100 : null,
+        coverage: { current: current.costRows, previous: previous.costRows, matchedRows, expectedRows },
       },
     },
     services,
